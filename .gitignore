@@ -1,0 +1,12 @@
+# your own settings and anything personal
+config.env
+*.log
+__pycache__/
+.DS_Store
+# never commit photos or exports
+*.jpg
+*.jpeg
+*.heic
+*.HEIC
+*.png
+!docs/*.png

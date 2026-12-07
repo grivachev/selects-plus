@@ -2,12 +2,16 @@
 //  1. Hover a photo + Space = big preview (← → step, Space / Esc / click closes).
 //  2. Favourites shared with the Timeline: ☆ on every photo, F on a hovered photo, ★ shown in the preview.
 //  3. A "Timeline" section in the left rail, showing the Timeline page inside Selects.
+//  4. A tidier rail: Search hidden (it's also top-right), Models / Updates / Theme folded under "More".
+//  5. Fix for Selects' Models page, whose layout has no styles (sidebar filled the screen, page looked black).
 // Favourites live in the Timeline server (127.0.0.1:8766), the single source for both apps.
 (() => {
   if (window.__selectsAddon) return; window.__selectsAddon = true;
   const TL = 'http://127.0.0.1:8766';
-  const THUMB = /\/api\/(?:thumb|preview)\/([0-9a-f]{64})/;
+  const THUMB = /\/api\/(?:thumb|preview|editor\/result)\/([0-9a-f]{64})/;   // editor/result = Review's big photo
   const shaOf = img => (img.getAttribute('src') || '').match(THUMB)?.[1];
+  // Calibrate uses F itself; Videos are videos (the Timeline and exports handle photos only)
+  const skipPage = () => /^\/(calibrate|videos)/.test(location.pathname);
   const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
   const css = document.createElement('style');
@@ -15,6 +19,13 @@
   .zz-star{position:absolute;right:6px;top:4px;z-index:3;font:20px/1 -apple-system,sans-serif;color:#fff;text-shadow:0 0 3px #000,0 0 1px #000;
     opacity:0;cursor:pointer;padding:2px;transition:opacity .1s;user-select:none}
   .zz-host:hover .zz-star{opacity:.8} .zz-star.on{opacity:1!important;color:#ffcc33}
+  .zz-star.zz-big{opacity:1;top:auto;bottom:10px;right:10px;font:600 13px/1 -apple-system,sans-serif;padding:7px 11px;border-radius:15px;
+    background:rgba(0,0,0,.55);text-shadow:none;backdrop-filter:blur(4px)} .zz-star.zz-big:hover{background:rgba(0,0,0,.75)}
+  .app-shell{display:grid;grid-template-columns:var(--rail-w,80px) 1fr;height:100vh;overflow:hidden}
+  .app-shell>.app-main{overflow:auto;min-width:0;height:100vh}
+  nav.rail a.rail-item[href="/search"]{display:none}
+  nav.rail :is(#zz-more,a.rail-item[href="/models"],a.rail-item[href="/updates"],.theme-toggle){order:1}   /* group sits last, below Library */
+  nav.rail:not(.zz-more-open) :is(a.rail-item[href="/models"],a.rail-item[href="/updates"],.theme-toggle){display:none}
   #zz-ov{position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out}
   #zz-ov img{max-width:94vw;max-height:88vh;object-fit:contain;border-radius:4px}
   #zz-ov .cap{margin-top:10px;color:#bbb;font:13px -apple-system,Helvetica,sans-serif} #zz-ov .cap b{color:#ffcc33}
@@ -29,7 +40,7 @@
   }
   async function toggleFav(sha) {
     if (!tlUp) await loadFavs();
-    if (!tlUp) { alert('Favourites need the Timeline running — open it from Alfred ("Photo Timeline").'); return; }
+    if (!tlUp) { alert('Favourites need the selects-plus Timeline server. Start it with the "Selects" app or ./launch.sh selects'); return; }
     const on = !favs.has(sha); on ? favs.add(sha) : favs.delete(sha); paintStars(); caption();
     try {
       const r = await fetch(`${TL}/fav/${sha}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
@@ -45,7 +56,7 @@
     return host;
   }
   function decorate() {
-    if (location.pathname.startsWith('/calibrate')) return;
+    if (skipPage()) { document.querySelectorAll('.zz-star').forEach(x => x.remove()); return; }
     for (const img of document.querySelectorAll('img')) {
       const sha = shaOf(img); if (!sha || img.closest('#zz-ov') || img.offsetWidth < 60) continue;
       const host = tileOf(img); if (!host) continue;
@@ -59,17 +70,19 @@
         for (const t of ['mousedown', 'pointerdown', 'dblclick']) st.addEventListener(t, e => e.stopPropagation(), true);
         host.appendChild(st);
       }
-      st.dataset.sha = sha;
+      st.dataset.sha = sha; st.classList.toggle('zz-big', img.offsetWidth >= 300);   // big photo (Review): always-visible button
     }
     paintStars();
   }
   function paintStars() {
     for (const st of document.querySelectorAll('.zz-star')) {
-      const on = favs.has(st.dataset.sha); st.classList.toggle('on', on); st.textContent = on ? '★' : '☆';
+      const on = favs.has(st.dataset.sha), big = st.classList.contains('zz-big');
+      st.classList.toggle('on', on); st.textContent = big ? (on ? '★ Favourite' : '☆ Favourite · F') : (on ? '★' : '☆');
     }
   }
   let pending = 0;
-  new MutationObserver(() => { if (!pending) pending = requestAnimationFrame(() => { pending = 0; decorate(); }); })
+  // setTimeout, not requestAnimationFrame: rAF pauses in background tabs, which left photos without stars
+  new MutationObserver(() => { if (!pending) pending = setTimeout(() => { pending = 0; decorate(); tidyRail(); }, 60); })
     .observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
 
   // ---------- hover + Space preview ----------
@@ -86,6 +99,9 @@
       if (inner.length > 1) return null;
     }
     return null;
+  }
+  function bigPhoto() {   // the main photo on pages that show one large photo (Review)
+    return [...document.querySelectorAll('img')].find(i => shaOf(i) && i.offsetWidth >= 300 && i.offsetParent && !i.closest('#zz-ov'));
   }
   function caption() {
     if (!ov) return; const sha = shaOf(list[idx]);
@@ -115,11 +131,12 @@
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
+    if (skipPage()) return;
     if (e.key === ' ' && !e.repeat) {
       const img = hovered(); if (!img) return;
       e.preventDefault(); e.stopImmediatePropagation(); open(img);
-    } else if ((e.key === 'f' || e.key === 'F') && !location.pathname.startsWith('/calibrate')) {
-      const img = hovered(); if (!img) return;
+    } else if (e.key === 'f' || e.key === 'F') {
+      const img = hovered() || (tlOpen() ? null : bigPhoto()); if (!img) return;   // in Review, F = the photo on screen
       e.preventDefault(); e.stopImmediatePropagation(); toggleFav(shaOf(img));
     }
   }, true);
@@ -137,6 +154,31 @@
     const curated = rail.querySelector('a[href="/curated"]');
     curated ? curated.after(a) : rail.prepend(a);
   }
+  // Fold Models / Updates / Theme under one "More" button (open state remembered).
+  let userOpen = null, lastPath = location.pathname;
+  function tidyRail() {
+    if (location.pathname !== lastPath) { lastPath = location.pathname; userOpen = null; }
+    const rail = document.querySelector('nav.rail'); if (!rail) return;
+    const first = rail.querySelector('a.rail-item[href="/models"]') || rail.querySelector('a.rail-item[href="/updates"]');
+    let more = rail.querySelector('#zz-more');
+    if (!more && first) {
+      more = document.createElement('button'); more.id = 'zz-more'; more.type = 'button'; more.className = 'rail-item';
+      more.addEventListener('click', () => {
+        userOpen = !rail.classList.contains('zz-more-open'); localStorage.setItem('zz-more', userOpen ? '1' : '0'); tidyRail();
+      });
+      first.before(more);
+    }
+    if (!more) return;
+    const here = ['/models', '/updates'].includes(location.pathname);   // keep the current page's item visible
+    const open = userOpen ?? (here || localStorage.getItem('zz-more') === '1');   // a click wins until you change page
+    rail.classList.toggle('zz-more-open', open);
+    const label = open ? 'Less' : 'More';
+    if (more.dataset.label !== label) {
+      more.dataset.label = label; more.title = open ? 'Hide Models, Updates and Theme' : 'Models, Updates and Theme';
+      more.innerHTML = `<span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${open ? '<path d="M6 15l6-6 6 6"/>' : '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'}</svg></span>${label}`;
+    }
+  }
+  let wasOn = null;
   function sync() {
     railLink();
     const on = tlOpen(), link = document.getElementById('zz-tl-link');
@@ -150,15 +192,16 @@
     if (!on && document.title === 'Timeline · Selects') document.title = 'Selects';
     if (on) { document.querySelectorAll('nav.rail .rail-item.is-active').forEach(x => x !== link && x.classList.remove('is-active')); document.title = 'Timeline · Selects'; }
     link?.classList.toggle('is-active', on);
-    if (!on) loadFavs();   // coming back from the Timeline: pick up stars set there
+    if (wasOn && !on) loadFavs();   // coming back from the Timeline: pick up stars set there
+    wasOn = on; tidyRail();
   }
   for (const m of ['pushState', 'replaceState']) {
     const orig = history[m]; history[m] = function () { const r = orig.apply(this, arguments); setTimeout(sync); return r; };
   }
   addEventListener('popstate', () => setTimeout(sync)); addEventListener('hashchange', () => setTimeout(sync));
   addEventListener('resize', sync);
-  addEventListener('focus', loadFavs);
-  new MutationObserver(() => { if (!document.getElementById('zz-tl-link')) railLink(); if (tlOpen()) sync(); })
+  addEventListener('focus', loadFavs); document.addEventListener('visibilitychange', () => { if (!document.hidden) loadFavs(); });
+  new MutationObserver(() => { if (!document.getElementById('zz-tl-link')) railLink(); })
     .observe(document.body, { childList: true, subtree: true });
 
   loadFavs(); decorate(); sync();

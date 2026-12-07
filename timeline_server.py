@@ -1,15 +1,19 @@
-# Timeline review: every photo in time order, grouped into "stops" (new stop after a 2-minute gap).
+# selects-plus Timeline server: every photo in time order, grouped into "stops" (new stop after a 2-minute gap).
 # Keep/reject decisions are forwarded to the running Selects server, so they land in Curated and the taste model.
-# Run: python timeline_server.py   → open http://127.0.0.1:8766
+# Also keeps the favourites shared with the Selects add-on, exports them, and renames libraries.
+# Usually started by launch.sh, which reads config.env. Run by hand: python timeline_server.py → http://127.0.0.1:8766
 import json, os, sqlite3, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime
 
-W = os.path.expanduser('~/Downloads/Trolltunga_workflow')
-DB = W + '/library/.selects/index.db'
+HERE = os.path.dirname(os.path.abspath(__file__))
+# Folders come from config.env via launch.sh; these are the defaults.
+DATA = os.path.expanduser(os.environ.get('SELECTS_PLUS_DATA') or '~/Library/Application Support/selects-plus')
+EXPORTS = os.path.expanduser(os.environ.get('SELECTS_PLUS_EXPORTS') or '~/Pictures/Selects favourites')
+os.makedirs(DATA, exist_ok=True)
 SELECTS = 'http://127.0.0.1:8765'
 GAP = 120  # seconds between stops
-ORIENT_CACHE = W + '/inventory/orientation_cache.json'   # sha -> 'v' | 'h' | 's'
+ORIENT_CACHE = DATA + '/orientation_cache.json'   # sha -> 'v' | 'h' | 's'
 
 def orientation(path, sha, cache):
     if sha in cache: return cache[sha]
@@ -26,7 +30,7 @@ def orientation(path, sha, cache):
         o = 's'
     cache[sha] = o; return o
 
-FAV_FILE = W + '/inventory/favourites.json'   # list of sha256; kept apart from Selects' own database
+FAV_FILE = DATA + '/favourites.json'   # list of sha256; kept apart from Selects' own database
 PATHS = {}
 LIB = {'name': 'library'}                                     # sha -> original path, filled by load()
 
@@ -45,7 +49,7 @@ def export_favs(shas, tag):
     try:
         import pillow_heif; pillow_heif.register_heif_opener()
     except Exception: pass
-    out = f"{W}/exports/favourites_{datetime.now().strftime('%Y-%m-%d_%H%M%S')}{tag}"
+    out = f"{EXPORTS}/favourites_{datetime.now().strftime('%Y-%m-%d_%H%M%S')}{tag}"
     os.makedirs(out)
     for i, sha in enumerate(shas, 1):
         src = PATHS[sha]
@@ -67,16 +71,22 @@ def rename_library(new):
     if not new or len(new) > 60 or any(ord(c) < 32 for c in new): raise ValueError('name must be 1-60 characters')
     pid = subprocess.run(['/usr/sbin/lsof', '-ti', 'tcp:8765', '-sTCP:LISTEN'], capture_output=True, text=True).stdout.split()
     pid += subprocess.run(['/usr/bin/pgrep', '-f', 'selects serve --host 127.0.0.1 --port 8765'], capture_output=True, text=True).stdout.split()
-    for x in set(pid): os.kill(int(x), 15)   # includes stray copies that aren't serving
-    for _ in range(40):
-        if not subprocess.run(['/usr/sbin/lsof', '-ti', 'tcp:8765', '-sTCP:LISTEN'], capture_output=True, text=True).stdout.strip(): break
+    pids = {int(x) for x in pid}
+    def alive(p):
+        try: os.kill(p, 0); return True
+        except OSError: return False
+    for x in pids: os.kill(x, 15)   # includes stray copies that aren't serving
+    for _ in range(40):              # Selects can ignore a normal stop while busy: wait, then force
+        if not any(alive(x) for x in pids): break
         time.sleep(.25)
+    for x in pids:
+        if alive(x): os.kill(x, 9)
     reg = json.load(open(REGISTRY))
     shutil.copy2(REGISTRY, REGISTRY + '.bak-' + datetime.now().strftime('%Y%m%d-%H%M%S'))
     for l in reg['libraries']:
         if l['id'] == reg['active_id']: l['name'] = new
     tmp = REGISTRY + '.tmp'; json.dump(reg, open(tmp, 'w'), indent=2); os.replace(tmp, REGISTRY)
-    subprocess.run(['/bin/zsh', W + '/scripts/launch.sh', 'start'], timeout=40)
+    subprocess.run(['/bin/zsh', HERE + '/launch.sh', 'start'], timeout=40)
     return new
 
 def active_db():
@@ -87,7 +97,7 @@ def active_db():
         lib = next(l for l in libs['libraries'] if l['id'] == libs['active_id'])
         return lib['path'] + '/.selects/index.db', lib['name']
     except Exception:
-        return DB, 'library'
+        return None, None   # Selects isn't running
 
 def load():
     path, name = active_db(); LIB['name'] = name
@@ -107,7 +117,7 @@ def load():
     if len(cache) != n0: json.dump(cache, open(ORIENT_CACHE, 'w'))
     return stops
 
-PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>__LIB__ · timeline</title><style>
+PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>__LIB__ · Timeline</title><style>
 body{margin:0;font:14px -apple-system,Helvetica,sans-serif;background:#141414;color:#ddd}
 header{position:sticky;top:0;z-index:5;background:#141414ee;padding:10px 18px;border-bottom:1px solid #333;display:flex;gap:18px;align-items:center}
 header b{color:#fff} label{cursor:pointer} .help{opacity:.6;font-size:12px;margin-left:auto}
@@ -183,7 +193,7 @@ document.onkeydown=e=>{const k=e.key;
   else if(k==='a'||k==='A')setF('all');else if(k==='v'||k==='V')setF('v');else if(k==='h'||k==='H')setF('h');
   else if(k==='f'||k==='F'){fav(flat[cur])}
   else if(k==='k'||k==='K'){set(flat[cur],'keep');move(1)}else if(k==='x'||k==='X'){set(flat[cur],'reject');move(1)}};
-document.getElementById('lib').onclick=async()=>{const cur_='__LIB__',n=prompt('Rename this library (Selects restarts for a few seconds):',cur_);
+document.getElementById('lib').onclick=async()=>{const cur_=LIBNAME,n=prompt('Rename this library (Selects restarts for a few seconds):',cur_);
   if(!n||n.trim()===cur_)return;document.getElementById('lib').textContent='Renaming…';
   const r=await fetch('/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})});
   if(r.ok)location.reload();else{alert('Rename failed: '+await r.text());location.reload()}};
@@ -220,10 +230,13 @@ class H(BaseHTTPRequestHandler):
         if path == '/favs': return self._send(200, json.dumps(sorted(favs())).encode(), 'application/json')
         if path == '/state':   # current keeps + favourites, so an open page can catch up with changes made elsewhere
             dbp, name = active_db()
+            if dbp is None: return self._send(503, b'Selects is not running', 'text/plain')
             with sqlite3.connect(f'file:{dbp}?mode=ro', uri=True) as db:
                 dec = dict(db.execute('select p.sha256, s.decision from photos p join swipes s on s.photo_id=p.id').fetchall())
             return self._send(200, json.dumps({'lib': name, 'decisions': dec, 'favs': sorted(favs())}).encode(), 'application/json')
         if path not in ('/', '/index.html'): return self._send(404, b'not found', 'text/plain')
+        if active_db()[0] is None:
+            return self._send(503, '<body style="font:16px -apple-system;background:#141414;color:#ddd;padding:40px">Selects isn\'t running. Start it (launch.sh selects, or the Selects app) and reload.</body>'.encode(), 'text/html; charset=utf-8')
         data = json.dumps(load()); import html as _h
         html = PAGE.replace('__DATA__', data).replace('__SELECTS__', SELECTS).replace('__LIB__', _h.escape(LIB['name']))
         self._send(200, html.encode(), 'text/html; charset=utf-8')
