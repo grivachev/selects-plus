@@ -27,14 +27,17 @@ def orientation(path, sha, cache):
     cache[sha] = o; return o
 
 FAV_FILE = W + '/inventory/favourites.json'   # list of sha256; kept apart from Selects' own database
-PATHS = {}                                     # sha -> original path, filled by load()
+PATHS = {}
+LIB = {'name': 'library'}                                     # sha -> original path, filled by load()
 
 def favs():
     try: return set(json.load(open(FAV_FILE)))
     except Exception: return set()
 
+import threading; FAV_LOCK = threading.Lock()   # clicks arrive on parallel threads
+
 def save_favs(s):
-    tmp = FAV_FILE + '.tmp'; json.dump(sorted(s), open(tmp, 'w')); os.replace(tmp, FAV_FILE)
+    tmp = f'{FAV_FILE}.{threading.get_ident()}.tmp'; json.dump(sorted(s), open(tmp, 'w')); os.replace(tmp, FAV_FILE)
 
 def export_favs(shas, tag):
     # Full-resolution JPEG copies in time order; original colour, uncropped. Originals are only read.
@@ -55,6 +58,27 @@ def export_favs(shas, tag):
         im.save(f"{out}/{i:02d}_{os.path.splitext(os.path.basename(src))[0]}.jpg", **kw)
     return out
 
+REGISTRY = os.path.expanduser('~/.selects/libraries.json')
+
+def rename_library(new):
+    # Selects keeps the registry in memory and rewrites it on changes, so stop it, edit the file, start it again.
+    import subprocess, time, shutil
+    new = ' '.join(new.split())
+    if not new or len(new) > 60 or any(ord(c) < 32 for c in new): raise ValueError('name must be 1-60 characters')
+    pid = subprocess.run(['/usr/sbin/lsof', '-ti', 'tcp:8765', '-sTCP:LISTEN'], capture_output=True, text=True).stdout.split()
+    pid += subprocess.run(['/usr/bin/pgrep', '-f', 'selects serve --host 127.0.0.1 --port 8765'], capture_output=True, text=True).stdout.split()
+    for x in set(pid): os.kill(int(x), 15)   # includes stray copies that aren't serving
+    for _ in range(40):
+        if not subprocess.run(['/usr/sbin/lsof', '-ti', 'tcp:8765', '-sTCP:LISTEN'], capture_output=True, text=True).stdout.strip(): break
+        time.sleep(.25)
+    reg = json.load(open(REGISTRY))
+    shutil.copy2(REGISTRY, REGISTRY + '.bak-' + datetime.now().strftime('%Y%m%d-%H%M%S'))
+    for l in reg['libraries']:
+        if l['id'] == reg['active_id']: l['name'] = new
+    tmp = REGISTRY + '.tmp'; json.dump(reg, open(tmp, 'w'), indent=2); os.replace(tmp, REGISTRY)
+    subprocess.run(['/bin/zsh', W + '/scripts/launch.sh', 'start'], timeout=40)
+    return new
+
 def active_db():
     # Follow whichever library is active in Selects, so the timeline matches where keeps are saved.
     try:
@@ -66,7 +90,7 @@ def active_db():
         return DB, 'library'
 
 def load():
-    path, _ = active_db()
+    path, name = active_db(); LIB['name'] = name
     db = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
     rows = db.execute("""select p.id, p.sha256, p.path, p.taken_at, s.decision
                          from photos p left join swipes s on s.photo_id=p.id
@@ -83,7 +107,7 @@ def load():
     if len(cache) != n0: json.dump(cache, open(ORIENT_CACHE, 'w'))
     return stops
 
-PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>Trolltunga timeline</title><style>
+PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>__LIB__ · timeline</title><style>
 body{margin:0;font:14px -apple-system,Helvetica,sans-serif;background:#141414;color:#ddd}
 header{position:sticky;top:0;z-index:5;background:#141414ee;padding:10px 18px;border-bottom:1px solid #333;display:flex;gap:18px;align-items:center}
 header b{color:#fff} label{cursor:pointer} .help{opacity:.6;font-size:12px;margin-left:auto}
@@ -101,7 +125,7 @@ body.keptonly .ph:not(.keep){display:none} body.favonly .ph:not(.fav){display:no
 #ov{position:fixed;inset:0;background:#000e;display:none;z-index:9;align-items:center;justify-content:center;flex-direction:column}
 #ov img{max-width:94vw;max-height:86vh} #ov .cap{margin-top:8px;font-size:13px} #ov .cap b.k{color:#3fbf5a} #ov .cap b.r{color:#e55}
 </style></head><body>
-<header><b>Timeline</b><span id="cnt"></span><span class="seg" id="seg"><button data-f="all">All</button><button data-f="v">Vertical</button><button data-f="h">Horizontal</button></span><label><input type="checkbox" id="ko"> kept only</label><label><input type="checkbox" id="fo"> ★ favourites only</label><button id="ex">Export ★</button>
+<header><b id="lib" title="Click to rename this library" style="cursor:pointer">__LIB__ ✎</b><span id="cnt"></span><span class="seg" id="seg"><button data-f="all">All</button><button data-f="v">Vertical</button><button data-f="h">Horizontal</button></span><label><input type="checkbox" id="ko"> kept only</label><label><input type="checkbox" id="fo"> ★ favourites only</label><button id="ex">Export ★</button>
 <span class="help">click = keep / unkeep · ☆ or F = favourite · double-click or Space = big view · ← → move · K keep · X reject · A / V / H = all, vertical, horizontal · Esc close</span></header>
 <div id="root"></div><div id="ov"><img id="big"><div class="cap" id="cap"></div></div>
 <script>
@@ -159,6 +183,10 @@ document.onkeydown=e=>{const k=e.key;
   else if(k==='a'||k==='A')setF('all');else if(k==='v'||k==='V')setF('v');else if(k==='h'||k==='H')setF('h');
   else if(k==='f'||k==='F'){fav(flat[cur])}
   else if(k==='k'||k==='K'){set(flat[cur],'keep');move(1)}else if(k==='x'||k==='X'){set(flat[cur],'reject');move(1)}};
+document.getElementById('lib').onclick=async()=>{const cur_='__LIB__',n=prompt('Rename this library (Selects restarts for a few seconds):',cur_);
+  if(!n||n.trim()===cur_)return;document.getElementById('lib').textContent='Renaming…';
+  const r=await fetch('/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})});
+  if(r.ok)location.reload();else{alert('Rename failed: '+await r.text());location.reload()}};
 stopInfo();mark();
 </script></body></html>"""
 
@@ -169,7 +197,8 @@ class H(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         if self.path not in ('/', '/index.html'): return self._send(404, b'not found', 'text/plain')
-        html = PAGE.replace('__DATA__', json.dumps(load())).replace('__SELECTS__', SELECTS)
+        data = json.dumps(load()); import html as _h
+        html = PAGE.replace('__DATA__', data).replace('__SELECTS__', SELECTS).replace('__LIB__', _h.escape(LIB['name']))
         self._send(200, html.encode(), 'text/html; charset=utf-8')
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
@@ -177,8 +206,12 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith('/fav/'):
             sha = self.path.split('/')[-1]
             if not ok(sha): return self._send(400, b'bad id', 'text/plain')
-            s = favs(); (s.add if json.loads(body).get('on') else s.discard)(sha); save_favs(s)
+            with FAV_LOCK: s = favs(); (s.add if json.loads(body).get('on') else s.discard)(sha); save_favs(s)
             return self._send(200, json.dumps({'count': len(s)}).encode(), 'application/json')
+        if self.path == '/rename':
+            try: n = rename_library(str(json.loads(body).get('name', '')))
+            except Exception as e: return self._send(400, str(e).encode(), 'text/plain')
+            return self._send(200, json.dumps({'name': n}).encode(), 'application/json')
         if self.path == '/export':
             req = json.loads(body); shas = req.get('shas', [])
             if not shas or not all(ok(s) and s in PATHS for s in shas): return self._send(400, b'nothing to export', 'text/plain')

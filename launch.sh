@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Starts Selects / the Timeline page in the background and opens them in the browser.
 # Used by ~/Applications/Selects.app, Trolltunga Timeline.app and Stop Selects.app (so Alfred can find them).
-#   launch.sh selects | timeline | stop
+#   launch.sh selects | timeline | start | stop
 W="$HOME/Downloads/Trolltunga_workflow"
 PY="$HOME/.local/share/uv/tools/selects/bin/python"
 LOG="$HOME/Library/Logs/selects"; mkdir -p "$LOG"
@@ -11,6 +11,7 @@ up() { /usr/bin/curl -s -o /dev/null --noproxy '*' --max-time 2 "http://127.0.0.
 wait_up() { for i in {1..60}; do up $1 && return 0; sleep 0.5; done; return 1; }
 
 start_selects() {
+  /bin/zsh "$W/scripts/selects_addons/install.sh" > /dev/null 2>&1   # re-adds Space preview after Selects updates
   if ! up 8765; then
     # No folder argument: Selects opens whichever library you last picked on its Libraries page.
     nohup "$HOME/.local/bin/selects" serve --host 127.0.0.1 --port 8765 --no-browser >> "$LOG/selects.log" 2>&1 &
@@ -26,6 +27,7 @@ case "$1" in
               wait_up 8766
             fi
             open "http://127.0.0.1:8766/" ;;
+  start)    start_selects ;;   # start Selects without opening a browser tab
   stop)     for p in 8765 8766; do
               pid=$(/usr/sbin/lsof -ti tcp:$p -sTCP:LISTEN); [ -n "$pid" ] && kill $pid
             done ;;
