@@ -126,10 +126,10 @@ body.keptonly .ph:not(.keep){display:none} body.favonly .ph:not(.fav){display:no
 #ov img{max-width:94vw;max-height:86vh} #ov .cap{margin-top:8px;font-size:13px} #ov .cap b.k{color:#3fbf5a} #ov .cap b.r{color:#e55}
 </style></head><body>
 <header><b id="lib" title="Click to rename this library" style="cursor:pointer">__LIB__ ✎</b><span id="cnt"></span><span class="seg" id="seg"><button data-f="all">All</button><button data-f="v">Vertical</button><button data-f="h">Horizontal</button></span><label><input type="checkbox" id="ko"> kept only</label><label><input type="checkbox" id="fo"> ★ favourites only</label><button id="ex">Export ★</button>
-<span class="help">click = keep / unkeep · ☆ or F = favourite · double-click or Space = big view · ← → move · K keep · X reject · A / V / H = all, vertical, horizontal · Esc close</span></header>
+<span class="help">click = keep / unkeep · ☆ or F = favourite · hover + Space = big view · ← → move · K keep · X reject · A / V / H = all, vertical, horizontal · Esc close</span></header>
 <div id="root"></div><div id="ov"><img id="big"><div class="cap" id="cap"></div></div>
 <script>
-const STOPS=__DATA__, S='__SELECTS__'; const flat=[]; let cur=0; let F=localStorage.getItem('tl_filter')||'all';
+const STOPS=__DATA__, S='__SELECTS__'; const flat=[]; let cur=0, hov=null; let F=localStorage.getItem('tl_filter')||'all';
 const fits=p=>F==='all'||p.o===F||p.o==='s';   // square photos show in both
 const shown=p=>fits(p)&&(!document.body.classList.contains('keptonly')||p.d==='keep')&&(!document.body.classList.contains('favonly')||p.f);
 const root=document.getElementById('root');
@@ -140,7 +140,7 @@ STOPS.forEach((st,si)=>{const d=document.createElement('div');d.className='stop'
     e.innerHTML=`<img loading="lazy" src="${S}/api/thumb/${p.sha}"><span class="b">kept</span><span class="st" title="Favourite (F)">★</span><span class="o">${p.o==='h'?'H':p.o==='v'?'V':'□'}</span>`;
     e.onclick=()=>{cur=p.i;mark();set(p,p.d==='keep'?'reject':'keep')};
     e.querySelector('.st').onclick=ev=>{ev.stopPropagation();cur=p.i;mark();fav(p)};
-    e.ondblclick=()=>{cur=p.i;open_()};g.appendChild(e);paint(p)});
+    e.ondblclick=()=>{cur=p.i;open_()};e.onmouseenter=()=>hov=p;e.onmouseleave=()=>{if(hov===p)hov=null};g.appendChild(e);paint(p)});
   root.appendChild(d)});
 function paint(p){p.el.classList.toggle('fav',!!p.f);p.el.classList.toggle('keep',p.d==='keep');p.el.classList.toggle('reject',p.d==='reject')}
 function stopInfo(){const ko=document.body.classList.contains('keptonly'),fo=document.body.classList.contains('favonly');
@@ -178,7 +178,7 @@ ov.onclick=()=>ov.style.display='none';
 document.getElementById('ko').onchange=e=>{document.body.classList.toggle('keptonly',e.target.checked);stopInfo()};
 document.onkeydown=e=>{const k=e.key;
   if(k==='ArrowRight'){move(1);e.preventDefault()}else if(k==='ArrowLeft'){move(-1);e.preventDefault()}
-  else if(k===' '){ov.style.display==='flex'?ov.style.display='none':open_();e.preventDefault()}
+  else if(k===' '){if(ov.style.display==='flex')ov.style.display='none';else{if(hov&&shown(hov)){cur=hov.i;mark()}open_()}e.preventDefault()}
   else if(k==='Escape')ov.style.display='none';
   else if(k==='a'||k==='A')setF('all');else if(k==='v'||k==='V')setF('v');else if(k==='h'||k==='H')setF('h');
   else if(k==='f'||k==='F'){fav(flat[cur])}
@@ -187,21 +187,51 @@ document.getElementById('lib').onclick=async()=>{const cur_='__LIB__',n=prompt('
   if(!n||n.trim()===cur_)return;document.getElementById('lib').textContent='Renaming…';
   const r=await fetch('/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})});
   if(r.ok)location.reload();else{alert('Rename failed: '+await r.text());location.reload()}};
+// Catch up with keeps / favourites changed in Selects (or another tab).
+async function refresh(){try{const r=await fetch('/state');if(!r.ok)return;const s=await r.json();
+  if(s.lib!==LIBNAME){location.reload();return}
+  const fv=new Set(s.favs);let ch=false;
+  flat.forEach(p=>{const d=s.decisions[p.sha]||'',f=fv.has(p.sha);if(d!==p.d||f!==!!p.f){p.d=d;p.f=f;paint(p);ch=true}});
+  if(ch){stopInfo();cap()}}catch(e){}}
+const LIBNAME=document.getElementById('lib').textContent.replace(' ✎','');
+addEventListener('focus',refresh);addEventListener('message',e=>{if(e.data==='tl-refresh')refresh()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});setInterval(()=>{if(!document.hidden)refresh()},10000);
 stopInfo();mark();
 </script></body></html>"""
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    # Only these pages may call the API: the Timeline itself and Selects (for the shared favourites).
+    ORIGINS = ('http://127.0.0.1:8766', 'http://localhost:8766', 'http://127.0.0.1:8765', 'http://localhost:8765')
     def _send(self, code, body, ctype):
         self.send_response(code); self.send_header('Content-Type', ctype); self.send_header('Content-Length', str(len(body)))
+        o = self.headers.get('Origin')
+        if o in self.ORIGINS: self.send_header('Access-Control-Allow-Origin', o); self.send_header('Vary', 'Origin')
         self.end_headers(); self.wfile.write(body)
+    def do_OPTIONS(self):
+        o = self.headers.get('Origin')
+        self.send_response(204 if o in self.ORIGINS else 403)
+        if o in self.ORIGINS:
+            self.send_header('Access-Control-Allow-Origin', o); self.send_header('Access-Control-Allow-Methods', 'GET, POST')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type'); self.send_header('Vary', 'Origin')
+        self.send_header('Content-Length', '0'); self.end_headers()
     def do_GET(self):
-        if self.path not in ('/', '/index.html'): return self._send(404, b'not found', 'text/plain')
+        path = self.path.split('?')[0]
+        if path == '/favs': return self._send(200, json.dumps(sorted(favs())).encode(), 'application/json')
+        if path == '/state':   # current keeps + favourites, so an open page can catch up with changes made elsewhere
+            dbp, name = active_db()
+            with sqlite3.connect(f'file:{dbp}?mode=ro', uri=True) as db:
+                dec = dict(db.execute('select p.sha256, s.decision from photos p join swipes s on s.photo_id=p.id').fetchall())
+            return self._send(200, json.dumps({'lib': name, 'decisions': dec, 'favs': sorted(favs())}).encode(), 'application/json')
+        if path not in ('/', '/index.html'): return self._send(404, b'not found', 'text/plain')
         data = json.dumps(load()); import html as _h
         html = PAGE.replace('__DATA__', data).replace('__SELECTS__', SELECTS).replace('__LIB__', _h.escape(LIB['name']))
         self._send(200, html.encode(), 'text/html; charset=utf-8')
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        o = self.headers.get('Origin')
+        if (o and o not in self.ORIGINS) or not self.headers.get('Content-Type', '').startswith('application/json'):
+            return self._send(403, b'forbidden', 'text/plain')   # blocks other websites from poking this local server
         ok = lambda s: len(s) == 64 and all(c in '0123456789abcdef' for c in s)
         if self.path.startswith('/fav/'):
             sha = self.path.split('/')[-1]
