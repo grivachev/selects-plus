@@ -38,12 +38,15 @@ Selects has no plug-in system, so everything is built **beside** it. selects-plu
 | `POST /swipe/{sha256}` `{"decision": ...}` | Keep or reject, passed on to Selects |
 | `POST /export` `{"shas": [...], "filter": "all"\|"v"\|"h"}` | Export favourites, then open the folder in Finder |
 | `POST /rename` `{"name": "..."}` | Rename the active library (see section 3) |
+| `POST /taste/train-all` `{}` | Train one taste model on the decisions in every library (see section 5) |
+| `GET /libimg/thumbs\|previews/{sha256}` | A thumbnail or preview from any library; Selects only serves the active one. Used by the Dupes page fix. Refused for other websites. |
 
 - **Security.** The server only answers pages from `127.0.0.1` / `localhost` on ports 8765 and 8766. Every request that changes something must be JSON, which makes browsers ask the server's permission first for requests from other sites, and only Selects is allowed. So a website open in your browser can't send it requests.
 - **Data**, in `SELECTS_PLUS_DATA`:
   - `favourites.json`: a list of sha256 ids, so favourites work across libraries;
   - `orientation_cache.json`: each photo's orientation, worked out once from the file's own rotation data (EXIF), because the size Selects stores for iPhone HEIC photos ignores rotation.
 - **Stops:** a new stop starts when two photos are more than `GAP = 120` seconds apart.
+- **Best-first score (0–100)**, worked out like Selects' Curated ranking: the quality score (HyperIQA + NIMA, via Selects' own `rank_score`) as a percentile within the library, blended with the taste model's score using the taste model's own weight (0 to 40%).
 
 ## 2. Selects add-on (`addon/selects-addon.js`)
 
@@ -89,6 +92,15 @@ Selects keeps its library list (`~/.selects/libraries.json`) in memory and write
 - `launch.sh selects | timeline | start | stop`. Every start re-runs `install-addon.sh`, so the add-on comes back after a Selects update.
 - Logs go to `~/Library/Logs/selects/`.
 - `install.sh` makes the apps with `osacompile`. Each one is a one-line AppleScript that runs `launch.sh`.
+
+## 5. Shared taste (`shared_taste.py`)
+
+- Reads every library's swipes and SigLIP embeddings, read-only, and trains Selects' own logistic regression on all of them (functions from `selects.ml.taste`, so the file is exactly what Selects expects).
+- Saves a copy to every library's `.selects/taste.npz`. In each copy, that library's own decisions count `CURRENT_WEIGHT = 2` times, so each trip keeps a little of its own taste.
+- The old model is copied to `taste.npz.bak-<time>` first, and the new file is written atomically. Selects reads the file on each ranking, so no restart is needed.
+- Same limits as Selects: at least 100 decisions in total and 10 of each kind.
+- Pressing **Train** in Selects' own taste card retrains that library on its own decisions only, replacing the shared model there. Press **Train taste · all libraries** again to bring it back.
+- It can also be run on its own: `<Selects' python> shared_taste.py`.
 
 ## If a Selects update breaks something
 

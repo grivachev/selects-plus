@@ -4,6 +4,7 @@
 //  3. A "Timeline" section in the left rail, showing the Timeline page inside Selects.
 //  4. A tidier rail: Search hidden (it's also top-right), Models / Updates / Theme folded under "More".
 //  5. Fix for Selects' Models page, whose layout has no styles (sidebar filled the screen, page looked black).
+//  6. Fix for Selects' Dupes page: pictures from libraries other than the active one now show.
 // Favourites live in the Timeline server (127.0.0.1:8766), the single source for both apps.
 (() => {
   if (window.__selectsAddon) return; window.__selectsAddon = true;
@@ -13,6 +14,32 @@
   // Calibrate uses F itself; Videos are videos (the Timeline and exports handle photos only)
   const skipPage = () => /^\/(calibrate|videos)/.test(location.pathname);
   const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+
+  // 6. Fix for Selects' Dupes page: it compares every library, but Selects only serves pictures from
+  //    the active one, so photos from other libraries showed as a grey "files" box. The Timeline server
+  //    serves pictures from any library: fill in the missing thumbnails, and retry broken ones there.
+  const LIBIMG = (kind, sha) => `${TL}/libimg/${kind}/${sha}`;
+  const realFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    const res = await realFetch.apply(this, arguments);
+    const url = typeof input === 'string' ? input : input?.url || '';
+    if (!/\/api\/dedup\/report(\?|$)/.test(url) || !res.ok) return res;
+    try {
+      const data = await res.clone().json();
+      (data?.result?.groups || []).forEach(g => g.members.forEach(m => {
+        if (!m.thumb_url && /^[0-9a-f]{64}$/.test(m.sha256 || '')) m.thumb_url = LIBIMG('thumbs', m.sha256);
+      }));
+      return new Response(JSON.stringify(data), { status: res.status, statusText: res.statusText, headers: res.headers });
+    } catch (e) { return res; }
+  };
+  document.addEventListener('error', e => {   // e.g. the Dupes zoom viewer asking Selects for another library's preview
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    const src = img.getAttribute('src') || '', m = src.match(/\/api\/(thumb|preview)\/([0-9a-f]{64})/);
+    if (!m || img.dataset.zzRetry === src) return;   // retry each failed address once
+    img.dataset.zzRetry = src;   // after Selects' own onError, which would otherwise put its address back
+    setTimeout(() => { if ((img.getAttribute('src') || '').includes(m[2])) img.src = LIBIMG(m[1] === 'thumb' ? 'thumbs' : 'previews', m[2]); });
+  }, true);
 
   const css = document.createElement('style');
   css.textContent = `

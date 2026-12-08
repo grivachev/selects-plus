@@ -2,6 +2,12 @@
 
 Versions are tagged in git (`v0.1` … `v1.0.0`). On GitHub, see the **Releases** page or the **Tags** list.
 
+## v1.1.0 — 2026-12-08: best first, shared taste, Dupes fix
+- **Best first in the Timeline:** switch **Time / Best first** (or press **B**). Each stop's photos are ordered by Selects' score, quality plus your taste, and the best one gets a yellow score. Stops stay in time order, and ← → follow the order you see.
+- **Train taste · all libraries:** one taste model learned from your keep/reject decisions in every library, saved to each library (old models backed up). A new library gets your taste from day one.
+- **Fixed a Selects bug:** on the Dupes page, photos from libraries other than the active one showed as a grey "files" box, and opened blank when double-clicked. Selects only serves pictures from the active library, so the Timeline server now serves thumbnails and previews from any library to the Selects page; other websites can't load them.
+- **New doc:** `docs/MODELS.ru.md`, a Russian explainer of the models Selects uses: what each does, licences, CPU and RAM use, and how the taste model learns.
+
 ## v1.0.0 — 2026-12-07: first public release
 - **Installable on any Mac.**
   - `install.sh` sets everything up and `uninstall.sh` removes it.
