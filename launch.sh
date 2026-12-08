@@ -9,7 +9,7 @@ HERE="${0:A:h}"
 SELECTS_BIN="${SELECTS_BIN:-$HOME/.local/bin/selects}"
 # Selects' own Python (it has Pillow + pillow-heif, which the Timeline needs)
 PY="${SELECTS_PY:-$(dirname "$(readlink -f "$SELECTS_BIN")")/python}"
-export SELECTS_PLUS_DATA SELECTS_PLUS_EXPORTS
+export SELECTS_PLUS_DATA SELECTS_PLUS_EXPORTS SELECTS_PLUS_AUTO_RESTART_GB SELECTS_PLUS_AUTO_RESTART_QUIET_MIN
 LOG="$HOME/Library/Logs/selects"; mkdir -p "$LOG"
 # Block outbound calls so photo GPS data is never sent anywhere (local addresses still work).
 export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost

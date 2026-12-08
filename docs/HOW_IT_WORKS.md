@@ -102,6 +102,16 @@ Selects keeps its library list (`~/.selects/libraries.json`) in memory and write
 - Pressing **Train** in Selects' own taste card retrains that library on its own decisions only, replacing the shared model there. Press **Train taste · all libraries** again to bring it back.
 - It can also be run on its own: `<Selects' python> shared_taste.py`.
 
+## 6. Memory watchdog (in `timeline_server.py`)
+
+- Selects keeps its models and indexing buffers in memory after it finishes, and has no setting to release them; only a restart does.
+- Every minute, the Timeline server checks Selects:
+  - **busy** means indexing (`/api/libraries/status`), a duplicate scan (`/api/dedup/status`), or more than 15% of one CPU core since the last check;
+  - **memory** is the process footprint from macOS' `footprint` tool, the "Memory" column in Activity Monitor, including compressed and swapped memory.
+- If it has been quiet for `SELECTS_PLUS_AUTO_RESTART_QUIET_MIN` minutes (default 5) and holds more than `SELECTS_PLUS_AUTO_RESTART_GB` (default 6; 0 = off), it stops and starts Selects, the same way a rename does. At most once every 30 minutes.
+- Each restart is logged to `auto-restart.log` in `SELECTS_PLUS_DATA`.
+- An open Selects tab may need a reload afterwards. Keeps, favourites and taste are all on disk.
+
 ## If a Selects update breaks something
 
 Start it again from the apps first, which reinstalls the add-on. If something is still broken, the likely cause is one of these:

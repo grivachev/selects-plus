@@ -2,6 +2,9 @@
 
 Versions are tagged in git (`v0.1` … `v1.0.0`). On GitHub, see the **Releases** page or the **Tags** list.
 
+## v1.2.0 — 2026-12-08: frees memory after indexing
+- **Frees memory after indexing:** Selects keeps its AI models in memory after indexing (it was seen holding 20 GB while idle). When it has been quiet for 5 minutes and holds over 6 GB, selects-plus restarts it. You can change both numbers, or turn it off, in `config.env`.
+
 ## v1.1.0 — 2026-12-08: best first, shared taste, Dupes fix
 - **Best first in the Timeline:** switch **Time / Best first** (or press **B**). Each stop's photos are ordered by Selects' score, quality plus your taste, and the best one gets a yellow score. Stops stay in time order, and ← → follow the order you see.
 - **Train taste · all libraries:** one taste model learned from your keep/reject decisions in every library, saved to each library (old models backed up). A new library gets your taste from day one.

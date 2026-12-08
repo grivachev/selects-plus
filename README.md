@@ -9,6 +9,7 @@ Add-ons for **[Selects](https://pypi.org/project/selects/)**, the local photo-cu
 - **Hover + Space preview:** point at any photo and press Space to see it big, like Quick Look on a Mac.
 - **Best first:** in the Timeline, switch **Time / Best first** (or press **B**) to put each stop's strongest photo first. The score is the same one Selects ranks by: technical quality plus your learned taste. Stops stay in time order, so you still see the trip as it happened.
 - **One taste across all libraries:** Selects learns your taste separately in each library, so a new trip starts from zero. **Train taste · all libraries** in the Timeline learns from your keep/reject decisions in every library and gives the result to each one. Old models are backed up.
+- **Frees memory after indexing:** Selects keeps its AI models in memory after it finishes, which was seen at 20 GB while idle. Once Selects has been quiet for 5 minutes and still holds over 6 GB, selects-plus restarts it, which takes a few seconds. Nothing is lost. Both numbers can be changed in `config.env`.
 - **Rename libraries:** Selects can't rename them itself; here you click the library name in the Timeline.
 
 Everything runs on your own Mac. Nothing is uploaded, and the launcher blocks Selects' outbound calls, so photo locations stay private.

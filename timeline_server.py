@@ -64,12 +64,14 @@ def export_favs(shas, tag):
 
 REGISTRY = os.path.expanduser('~/.selects/libraries.json')
 
-def rename_library(new):
-    # Selects keeps the registry in memory and rewrites it on changes, so stop it, edit the file, start it again.
-    import subprocess, time, shutil
-    new = ' '.join(new.split())
-    if not new or len(new) > 60 or any(ord(c) < 32 for c in new): raise ValueError('name must be 1-60 characters')
-    pid = subprocess.run(['/usr/sbin/lsof', '-ti', 'tcp:8765', '-sTCP:LISTEN'], capture_output=True, text=True).stdout.split()
+def selects_pids():
+    """PIDs listening on Selects' port (normally one)."""
+    import subprocess
+    return subprocess.run(['/usr/sbin/lsof', '-ti', 'tcp:8765', '-sTCP:LISTEN'], capture_output=True, text=True).stdout.split()
+
+def stop_selects():
+    import subprocess, time
+    pid = selects_pids()
     pid += subprocess.run(['/usr/bin/pgrep', '-f', 'selects serve --host 127.0.0.1 --port 8765'], capture_output=True, text=True).stdout.split()
     pids = {int(x) for x in pid}
     def alive(p):
@@ -81,13 +83,94 @@ def rename_library(new):
         time.sleep(.25)
     for x in pids:
         if alive(x): os.kill(x, 9)
+
+def start_selects():
+    import subprocess
+    subprocess.run(['/bin/zsh', HERE + '/launch.sh', 'start'], timeout=40)
+
+RESTART_LOCK = threading.Lock()   # rename and the memory watchdog both restart Selects
+
+def rename_library(new):
+    # Selects keeps the registry in memory and rewrites it on changes, so stop it, edit the file, start it again.
+    import shutil
+    new = ' '.join(new.split())
+    if not new or len(new) > 60 or any(ord(c) < 32 for c in new): raise ValueError('name must be 1-60 characters')
+    with RESTART_LOCK:
+        stop_selects()
+        _rename_registry(new)
+        start_selects()
+    return new
+
+def _rename_registry(new):
+    import shutil
     reg = json.load(open(REGISTRY))
     shutil.copy2(REGISTRY, REGISTRY + '.bak-' + datetime.now().strftime('%Y%m%d-%H%M%S'))
     for l in reg['libraries']:
         if l['id'] == reg['active_id']: l['name'] = new
     tmp = REGISTRY + '.tmp'; json.dump(reg, open(tmp, 'w'), indent=2); os.replace(tmp, REGISTRY)
-    subprocess.run(['/bin/zsh', HERE + '/launch.sh', 'start'], timeout=40)
-    return new
+
+# ── Memory watchdog ────────────────────────────────────────────────────────────────────────────────
+# Selects keeps its AI models and indexing buffers in memory after it finishes (seen: 20 GB while idle),
+# and has no setting to release them; only a restart does. So: once Selects has been quiet for a while
+# and still holds more than AUTO_GB, restart it. Decisions, favourites and taste are on disk; nothing is lost.
+AUTO_GB = float(os.environ.get('SELECTS_PLUS_AUTO_RESTART_GB') or 6)   # 0 turns it off
+QUIET_MIN = float(os.environ.get('SELECTS_PLUS_AUTO_RESTART_QUIET_MIN') or 5)
+CHECK_S, COOLDOWN_S, BUSY_CPU = 60, 30 * 60, 0.15   # busy = over 15 % of one core on average
+WATCH_LOG = os.path.join(DATA, 'auto-restart.log')
+
+def footprint_gb(pid):
+    """Memory macOS counts against a process (Activity Monitor's 'Memory'), including compressed/swapped."""
+    import subprocess, re
+    out = subprocess.run(['/usr/bin/footprint', str(pid)], capture_output=True, text=True).stdout
+    m = re.search(r'Footprint:\s*([\d.]+)\s*(KB|MB|GB)', out)
+    return float(m.group(1)) / {'KB': 1024 ** 2, 'MB': 1024, 'GB': 1}[m.group(2)] if m else 0.0
+
+def cpu_seconds(pid):
+    import subprocess
+    t = subprocess.run(['/bin/ps', '-o', 'time=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+    if not t: return None
+    sec = 0.0
+    for part in t.replace('-', ':').split(':'): sec = sec * 60 + float(part)
+    return sec
+
+def selects_busy():
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for url, key in (('/api/libraries/status', 'indexing'), ('/api/dedup/status', 'running')):
+        try:
+            if json.load(op.open(SELECTS + url, timeout=5)).get(key): return True
+        except Exception: pass
+    return False
+
+def log_watch(msg):
+    try:
+        with open(WATCH_LOG, 'a') as f: f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
+    except OSError: pass
+
+def memory_watchdog():
+    import time
+    quiet_since, last_restart, last_cpu, last_pid = time.time(), 0.0, None, None
+    while True:
+        time.sleep(CHECK_S)
+        try:
+            pid = (selects_pids() or [None])[0]
+            now = time.time()
+            if pid is None: last_pid = None; continue
+            cpu = cpu_seconds(pid)
+            if pid != last_pid or cpu is None or last_cpu is None:   # new Selects process: start counting again
+                last_pid, last_cpu, quiet_since = pid, cpu, now; continue
+            busy = (cpu - last_cpu) / CHECK_S > BUSY_CPU or selects_busy()
+            last_cpu = cpu
+            if busy: quiet_since = now; continue
+            if now - quiet_since < QUIET_MIN * 60 or now - last_restart < COOLDOWN_S: continue
+            gb = footprint_gb(pid)
+            if gb < AUTO_GB: continue
+            with RESTART_LOCK:
+                log_watch(f'Selects idle for {int((now - quiet_since) / 60)} min holding {gb:.1f} GB: restarting')
+                stop_selects(); start_selects()
+            last_restart, last_pid = time.time(), None
+            p2 = selects_pids(); log_watch(f'restarted, now {footprint_gb(p2[0]):.1f} GB' if p2 else 'restart: Selects did not come back')
+        except Exception as e:
+            log_watch(f'watchdog error: {e!r}')
 
 def lib_image(kind, sha):
     """Path of a thumb/preview JPEG in whichever registered library has it, else None."""
@@ -349,4 +432,5 @@ class H(BaseHTTPRequestHandler):
         except Exception as e: self._send(502, str(e).encode(), 'text/plain')
 
 if __name__ == '__main__':
+    if AUTO_GB > 0: threading.Thread(target=memory_watchdog, daemon=True).start()
     print('Timeline on http://127.0.0.1:8766'); ThreadingHTTPServer(('127.0.0.1', 8766), H).serve_forever()
